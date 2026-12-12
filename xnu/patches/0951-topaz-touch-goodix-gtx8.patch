@@ -1,0 +1,91 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -80,6 +80,7 @@
+ 	vm_offset_t se, gcc, west, east;
+ 	bool started, dead, probing;
+ 	int kind, irq_hint;
++	uint8_t goodix_addr;
+ 	uint32_t irq_status, irq_last, active;
+ 	unsigned sent, got;
+ 	int x[TOUCH_MAX], y[TOUCH_MAX];
+@@ -320,17 +321,17 @@
+ static int
+ touch_goodix_ack(void)
+ {
+ 	const uint8_t ack[3] = {GOODIX_EVENT_REG >> 8, GOODIX_EVENT_REG & 0xffu, 0};
+-	return touch_msg(0x5d, ack, sizeof(ack), NULL, 0, false);
++	return touch_msg(st.goodix_addr ? st.goodix_addr : 0x5du, ack, sizeof(ack), NULL, 0, false);
+ }
+ 
+ static int
+-touch_probe_info(uint16_t reg, uint8_t *buf)
++touch_probe_info_addr(uint8_t addr, uint16_t reg, uint8_t *buf)
+ {
+ 	memset(buf, 0xa5, 32);
+-	int err = touch_read(0x5d, reg, true, buf, 32);
+-	printf("SWEET TOUCH: probe info reg=%#x len=32 err=%d irq=%#x seen=%#x\n",
+-	    reg, err, st.irq_last, st.irq_status);
++	int err = touch_read(addr, reg, true, buf, 32);
++	printf("SWEET TOUCH: probe info addr=%#x reg=%#x len=32 err=%d irq=%#x seen=%#x\n",
++	    addr, reg, err, st.irq_last, st.irq_status);
+ 	if (!err) {
+ 		for (unsigned off = 0; off < 32; off += 16) {
+ 			char line[49];
+@@ -389,7 +390,8 @@
+ 	uint8_t buf[90];
+ 	int x[TOUCH_MAX] = {0}, y[TOUCH_MAX] = {0};
+ 	uint32_t mask = 0;
+-	int err = touch_read(0x5d, GOODIX_EVENT_REG, true, buf, GOODIX_HEAD_LEN);
++	uint8_t gaddr = st.goodix_addr ? st.goodix_addr : 0x5du;
++	int err = touch_read(gaddr, GOODIX_EVENT_REG, true, buf, GOODIX_HEAD_LEN);
+ 	if (err) {
+ 		return err;
+ 	}
+@@ -409,7 +411,7 @@
+ 		return EIO;
+ 	}
+ 	if (n) {
+-		err = touch_read(0x5d, GOODIX_EVENT_REG + GOODIX_HEAD_LEN, true,
++		err = touch_read(gaddr, GOODIX_EVENT_REG + GOODIX_HEAD_LEN, true,
+ 		    buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u);
+ 		if (err) {
+ 			return err;
+@@ -429,6 +431,12 @@
+ 		if (id >= TOUCH_MAX) {
+ 			(void)touch_goodix_ack();
+ 			return EIO;
++		}
++		if (px > 1079 && px <= 1350 && py <= 3000) {
++			px = (px * 4u) / 5u;
++			py = (py * 4u) / 5u;
++			if (px > 1079) px = 1079;
++			if (py > 2399) py = 2399;
+ 		}
+ 		if (px > 1079 || py > 2399) {
+ 			(void)touch_goodix_ack();
+@@ -615,15 +623,23 @@
+ 	touch_gpio(TOUCH_PIN_RESET, 0, 3, 3, true, true);
+ 	touch_wait(250);
+ 	uint8_t gid[32], legacy[32], fid1 = 0, fid2 = 0;
+ 	st.probing = true;
+-	int ge = touch_probe_info(GOODIX_PID_REG, gid);
++	st.goodix_addr = 0x5du;
++	int ge = touch_probe_info_addr(0x5du, GOODIX_PID_REG, gid);
++	if (ge) {
++		st.goodix_addr = 0x14u;
++		ge = touch_probe_info_addr(0x14u, GOODIX_PID_REG, gid);
++	}
+ 	printf("SWEET TOUCH: probe 0x5d err=%d pid=%02x%02x%02x%02x fw=%02x.%02x.%02x.%02x irq=%#x\n",
+ 	    ge, gid[0], gid[1], gid[2], gid[3], gid[8], gid[9], gid[10], gid[11], st.irq_status);
+-	(void)touch_probe_info(0x8240, legacy);
++	(void)touch_probe_info_addr(st.goodix_addr, 0x8240, legacy);
+ 	int fe1 = touch_read(0x38, 0xa3, false, &fid1, 1);
+ 	int fe2 = touch_read(0x38, 0x9f, false, &fid2, 1);
+ 	printf("SWEET TOUCH: probe 0x38 err=%d/%d chip-id=%02x:%02x irq=%#x\n",
+ 	    fe1, fe2, fid1, fid2, st.irq_status);
+ 	st.probing = false;
+-	bool goodix = !ge && gid[0] == '9' && gid[1] == '8' && gid[2] == '9' && gid[3] == '6';
++	bool goodix = !ge && gid[0] == '9' && gid[1] == '8' &&
++	    ((gid[2] == '9' && gid[3] == '6') || (gid[2] == '8' && gid[3] == '6'));
+ 	bool fts = !fe1 && !fe2 && fid1 == 0x54 && fid2 == 0x52;
+ 	if (st.dead || goodix == fts) {
